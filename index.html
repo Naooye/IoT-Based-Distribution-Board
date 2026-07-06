@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Distribution Board</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/paho-mqtt/1.0.1/mqttws31.min.js"></script>
+    <style>
+        /* Minimalist, clean styling */
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background-color: #f7f7f8;
+            color: #333;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            padding: 2rem;
+            margin: 0;
+        }
+        h1 {
+            font-weight: 400;
+            margin-bottom: 2rem;
+            text-align: center;
+            color: #1a1a1a;
+        }
+        .grid {
+            display: grid;
+            grid-template-columns: repeat(2, 1fr);
+            gap: 1.5rem;
+            width: 100%;
+            max-width: 500px;
+        }
+        @media (min-width: 600px) {
+            .grid { grid-template-columns: repeat(4, 1fr); }
+        }
+        .switch-card {
+            background: #ffffff;
+            padding: 1.5rem 1rem;
+            border-radius: 12px;
+            box-shadow: 0 2px 8px rgba(0,0,0,0.04);
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            transition: transform 0.2s;
+        }
+        .switch-label {
+            margin-bottom: 12px;
+            font-size: 0.9rem;
+            font-weight: 600;
+            color: #555;
+        }
+        /* Custom Toggle Switch CSS */
+        .switch {
+            position: relative;
+            display: inline-block;
+            width: 50px;
+            height: 28px;
+        }
+        .switch input {
+            opacity: 0;
+            width: 0;
+            height: 0;
+        }
+        .slider {
+            position: absolute;
+            cursor: pointer;
+            top: 0; left: 0; right: 0; bottom: 0;
+            background-color: #d1d1d1;
+            transition: .3s;
+            border-radius: 34px;
+        }
+        .slider:before {
+            position: absolute;
+            content: "";
+            height: 20px;
+            width: 20px;
+            left: 4px;
+            bottom: 4px;
+            background-color: white;
+            transition: .3s;
+            border-radius: 50%;
+            box-shadow: 0 1px 3px rgba(0,0,0,0.2);
+        }
+        input:checked + .slider { background-color: #34c759; } /* Green when ON */
+        input:checked + .slider:before { transform: translateX(22px); }
+        
+        .status-container {
+            margin-top: 3rem;
+            font-size: 0.95rem;
+            font-weight: 600;
+            background: #fff;
+            padding: 0.75rem 1.5rem;
+            border-radius: 20px;
+            box-shadow: 0 2px 5px rgba(0,0,0,0.03);
+        }
+        .online { color: #34c759; }
+        .offline { color: #ff3b30; }
+    </style>
+</head>
+<body>
+
+    <h1>Automatic Distribution Board</h1>
+
+    <div class="grid" id="switch-grid">
+        </div>
+
+    <div class="status-container">
+        System status: <span id="system-status" class="offline">Offline</span>
+    </div>
+
+    <script>
+        // --- HiveMQ Web Client Details ---
+        // FILL IN: Same details as your ESP32, but using the WebSockets port (8884)
+        const mqtt_server = "YOUR_CLUSTER_URL.s1.eu.hivemq.cloud";
+        const mqtt_port = 8884; // 8884 is the WSS port for HiveMQ
+        const mqtt_user = "YOUR_MQTT_USERNAME";
+        const mqtt_password = "YOUR_MQTT_PASSWORD";
+        
+        const clientId = "WebClient-" + Math.random().toString(16).substr(2, 8);
+        const client = new Paho.MQTT.Client(mqtt_server, mqtt_port, clientId);
+
+        // Generate the 8 switches dynamically in the HTML
+        const grid = document.getElementById("switch-grid");
+        for (let i = 1; i <= 8; i++) {
+            grid.innerHTML += `
+                <div class="switch-card">
+                    <div class="switch-label">Switch ${i}</div>
+                    <label class="switch">
+                        <input type="checkbox" id="Relay${i}" onchange="toggleRelay(${i})">
+                        <span class="slider"></span>
+                    </label>
+                </div>
+            `;
+        }
+
+        // MQTT Event Handlers
+        client.onConnectionLost = function(responseObject) {
+            console.log("Connection Lost: " + responseObject.errorMessage);
+            setTimeout(connectMQTT, 3000); // Attempt reconnection
+        };
+
+        client.onMessageArrived = function(message) {
+            const topic = message.destinationName;
+            const payload = message.payloadString;
+            
+            // Check if message is updating the ESP32 System Status
+            if (topic === "System/Status") {
+                const statusElement = document.getElementById("system-status");
+                if (payload === "Online") {
+                    statusElement.textContent = "Online";
+                    statusElement.className = "online";
+                } else {
+                    statusElement.textContent = "Offline";
+                    statusElement.className = "offline";
+                }
+            } 
+            // Sync web switches if ESP32 or another client changes the relay state
+            else if (topic.startsWith("Relay")) {
+                const toggle = document.getElementById(topic);
+                if (toggle) {
+                    toggle.checked = (payload === "ON");
+                }
+            }
+        };
+
+        function connectMQTT() {
+            const options = {
+                useSSL: true,
+                userName: mqtt_user,
+                password: mqtt_password,
+                onSuccess: function() {
+                    console.log("Connected to HiveMQ");
+                    // Subscribe to the ESP32 status topic and all 8 relay topics
+                    client.subscribe("System/Status");
+                    for (let i = 1; i <= 8; i++) {
+                        client.subscribe("Relay" + i);
+                    }
+                },
+                onFailure: function(message) {
+                    console.log("Connection failed: " + message.errorMessage);
+                    setTimeout(connectMQTT, 3000);
+                }
+            };
+            client.connect(options);
+        }
+
+        // Function called when a switch is clicked on the web page
+        function toggleRelay(relayNumber) {
+            const topic = "Relay" + relayNumber;
+            const isChecked = document.getElementById(topic).checked;
+            const payload = isChecked ? "ON" : "OFF";
+            
+            const message = new Paho.MQTT.Message(payload);
+            message.destinationName = topic;
+            message.retained = true; // Retain state so new clients see the current state immediately
+            client.send(message);
+        }
+
+        // Start connection
+        connectMQTT();
+    </script>
+</body>
+</html>
